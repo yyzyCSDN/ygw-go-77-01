@@ -73,21 +73,37 @@ func (s *Store) Register(line string) {
 }
 
 func (s *Store) Apply(r Reading) error {
+	// Serialize concurrent reports: multiple lines are reported concurrently
+	// by the meter loop and HTTP handlers. Without holding the lock around
+	// the map mutation, goroutines stomp on each other and only the last
+	// reported line survives, corrupting the dispatch table and the peak
+	// shaving decision.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if r.Line == "" {
 		return errEmptyLine
 	}
 	if !s.known[r.Line] {
 		return errUnknownLine
 	}
-	entry := &LineLoad{
-		Line:      r.Line,
-		PowerKW:   r.PowerKW,
-		Voltage:   r.Voltage,
-		CurrentA:  r.CurrentA,
-		Count:     1,
-		UpdatedAt: r.At,
+	// Merge into the existing per-line map rather than replacing it whole;
+	// replacing the map drops every other line's latest reading on the floor.
+	if cur, ok := s.lines[r.Line]; ok {
+		cur.PowerKW = r.PowerKW
+		cur.Voltage = r.Voltage
+		cur.CurrentA = r.CurrentA
+		cur.Count++
+		cur.UpdatedAt = r.At
+	} else {
+		s.lines[r.Line] = &LineLoad{
+			Line:      r.Line,
+			PowerKW:   r.PowerKW,
+			Voltage:   r.Voltage,
+			CurrentA:  r.CurrentA,
+			Count:     1,
+			UpdatedAt: r.At,
+		}
 	}
-	s.lines = map[string]*LineLoad{r.Line: entry}
 	s.slotCounts[slotFor(r.Line, s.slots)]++
 	return nil
 }

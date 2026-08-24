@@ -26,8 +26,17 @@ func NewTable() *Table {
 }
 
 func (t *Table) Apply(e LineEntry) {
-	e.Count = 1
-	t.lines = map[string]*LineEntry{e.Line: &e}
+	// Serialize concurrent reports and merge per-line: replacing the whole map
+	// would drop every other line's latest entry on the floor, leaving the
+	// dispatch table with a single line and corrupting peak-shave decisions.
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if prev, ok := t.lines[e.Line]; ok {
+		e.Count = prev.Count + 1
+	} else {
+		e.Count = 1
+	}
+	t.lines[e.Line] = &e
 	t.recompute()
 }
 

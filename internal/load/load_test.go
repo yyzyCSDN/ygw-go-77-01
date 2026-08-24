@@ -2,6 +2,7 @@ package load
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -108,5 +109,54 @@ func TestAggregatorWritebackKeepsNewerLines(t *testing.T) {
 	}
 	if _, ok := table.Entry("L2"); !ok {
 		t.Fatal("L2 must survive stale writeback")
+	}
+}
+
+// TestCollectorConcurrentReportsAllLinesSurvive reproduces the original
+// regression: multiple lines reported concurrently must all land in the store
+// and the dispatch table. Before the fix, the last writer's line was the only
+// one left, so the snapshot total and table count were wrong and peak shaving
+// was computed against a single line.
+func TestCollectorConcurrentReportsAllLinesSurvive(t *testing.T) {
+	const lines = 8
+	known := make([]string, 0, lines)
+	for i := 0; i < lines; i++ {
+		known = append(known, "L"+string(rune('1'+i)))
+	}
+	store := NewStore(known, 4)
+	table := dispatch.NewTable()
+	collector := NewCollector(store, table)
+	now := time.Now()
+
+	var wg sync.WaitGroup
+	for _, line := range known {
+		wg.Add(1)
+		go func(line string) {
+			defer wg.Done()
+			if err := collector.Report(context.Background(), Reading{
+				Line:    line,
+				PowerKW: 100,
+				At:      now,
+			}); err != nil {
+				t.Errorf("report %s: %v", line, err)
+			}
+		}(line)
+	}
+	wg.Wait()
+
+	if store.Count() != lines {
+		t.Fatalf("store count = %d, want %d", store.Count(), lines)
+	}
+	if table.Count() != lines {
+		t.Fatalf("table count = %d, want %d", table.Count(), lines)
+	}
+	snap := store.Snapshot()
+	if snap.TotalKW != float64(lines)*100 {
+		t.Fatalf("total = %v, want %v", snap.TotalKW, float64(lines)*100)
+	}
+	for _, line := range known {
+		if _, ok := table.Entry(line); !ok {
+			t.Fatalf("line %s missing from table after concurrent reports", line)
+		}
 	}
 }
