@@ -134,7 +134,15 @@ func (p *Planner) BuildPlan(view LoadView, threshold float64) Plan {
 	}
 	total := 0.0
 	for _, entry := range lines {
+		if entry == nil {
+			// A line with no reported load yields an explicit empty
+			// result; skip it instead of dereferencing a nil entry
+			// and panicking the whole dispatch cycle.
+			plan.Skipped++
+			continue
+		}
 		total += entry.PowerKW
+		plan.LoadedLines = append(plan.LoadedLines, entry.Line)
 		plan.Commands = append(plan.Commands, Command{
 			Kind:  "load",
 			Line:  entry.Line,

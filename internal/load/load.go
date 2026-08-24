@@ -101,7 +101,16 @@ func (s *Store) Apply(r Reading) error {
 func (s *Store) Line(id string) *LineLoad {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lines[id]
+	if entry, ok := s.lines[id]; ok {
+		return entry
+	}
+	// A known line that has not reported yet is an explicit empty load
+	// (zero power) rather than a nil pointer, so callers can never
+	// dereference a missing load into a panic.
+	if s.known[id] {
+		return &LineLoad{Line: id}
+	}
+	return nil
 }
 
 func (s *Store) AllLines() []*dispatch.LineEntry {
@@ -115,18 +124,23 @@ func (s *Store) AllLines() []*dispatch.LineEntry {
 }
 
 func (s *Store) lineEntryLocked(id string) *dispatch.LineEntry {
-	entry := s.lines[id]
-	if entry == nil {
-		return nil
+	if entry, ok := s.lines[id]; ok {
+		return &dispatch.LineEntry{
+			Line:      entry.Line,
+			PowerKW:   entry.PowerKW,
+			Voltage:   entry.Voltage,
+			CurrentA:  entry.CurrentA,
+			Count:     entry.Count,
+			UpdatedAt: entry.UpdatedAt,
+		}
 	}
-	return &dispatch.LineEntry{
-		Line:      entry.Line,
-		PowerKW:   entry.PowerKW,
-		Voltage:   entry.Voltage,
-		CurrentA:  entry.CurrentA,
-		Count:     entry.Count,
-		UpdatedAt: entry.UpdatedAt,
+	// A known line without a reported load is an explicit empty entry
+	// (zero power) rather than nil, so downstream dispatch can safely
+	// dereference it without panicking.
+	if s.known[id] {
+		return &dispatch.LineEntry{Line: id}
 	}
+	return nil
 }
 
 func (s *Store) Snapshot() Snapshot {
@@ -190,5 +204,13 @@ func (s *Store) Has(id string) bool {
 }
 
 func (s *Store) EmptyCount() int {
-	return 0
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := 0
+	for _, id := range s.order {
+		if _, ok := s.lines[id]; !ok {
+			count++
+		}
+	}
+	return count
 }
