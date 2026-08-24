@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>CampusMicrogrid 园区微网调度控制台</title>
+<style>
+body{font-family:"Microsoft YaHei",Arial,sans-serif;margin:24px;background:#f4f6f8;color:#22303c}
+header h1{font-size:22px;margin:0 0 4px}
+header p{margin:0 0 18px;color:#5a6b7a}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+.card{background:#fff;border:1px solid #dde4ea;border-radius:8px;padding:14px}
+.card h2{font-size:15px;margin:0 0 10px;color:#0f6cbd}
+.row{display:flex;justify-content:space-between;padding:4px 0;font-size:13px}
+.row span:first-child{color:#5a6b7a}
+.ok{color:#1e8e3e;font-weight:600}
+.warn{color:#c5221f;font-weight:600}
+button{background:#0f6cbd;color:#fff;border:0;border-radius:5px;padding:7px 12px;margin:4px 4px 0 0;cursor:pointer}
+button.gray{background:#607080}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{border-bottom:1px solid #e3e8ee;padding:6px 8px;text-align:left}
+th{color:#5a6b7a}
+</style>
+</head>
+<body>
+<header>
+<h1>园区综合能源微网调度控制台</h1>
+<p>分布式电源调度 / 储能充放电 / 并离网切换 / 削峰填谷 / 负荷计量</p>
+</header>
+<div class="grid">
+<section class="card">
+<h2>微网状态</h2>
+<div class="row"><span>并网状态</span><span id="gridState" class="ok">-</span></div>
+<div class="row"><span>储能状态</span><span id="storageState">-</span></div>
+<div class="row"><span>光伏出力</span><span id="pvOutput">-</span></div>
+<div class="row"><span>调度计划</span><span id="planState">-</span></div>
+<button onclick="refreshAll()">刷新</button>
+<button class="gray" onclick="runDispatch()">立即调度</button>
+</section>
+<section class="card">
+<h2>负荷与调度表</h2>
+<table><thead><tr><th>线路</th><th>功率(kW)</th><th>电压(V)</th><th>上报次数</th></tr></thead>
+<tbody id="loadRows"></tbody></table>
+</section>
+<section class="card">
+<h2>告警</h2>
+<table><thead><tr><th>来源</th><th>类型</th><th>内容</th></tr></thead>
+<tbody id="alarmRows"></tbody></table>
+</section>
+</div>
+<script>
+async function getJSON(url){
+  const r = await fetch(url);
+  return r.json();
+}
+async function refreshAll(){
+  const g = await getJSON("/api/grid/state");
+  document.getElementById("gridState").textContent = g.state;
+  const s = await getJSON("/api/storage/state");
+  document.getElementById("storageState").textContent = s.mode + " " + s.powerKW + "kW";
+  const p = await getJSON("/api/pv/output");
+  document.getElementById("pvOutput").textContent = p.outputKW + "kW";
+  const d = await getJSON("/api/dispatch/plan");
+  document.getElementById("planState").textContent = d.state;
+  const t = await getJSON("/api/load/table");
+  const rows = t.lines.map(x => "<tr><td>" + x.line + "</td><td>" + x.powerKW + "</td><td>" + x.voltage + "</td><td>" + x.count + "</td></tr>").join("");
+  document.getElementById("loadRows").innerHTML = rows;
+  const a = await getJSON("/api/alarms");
+  const arows = a.events.map(x => "<tr><td>" + x.source + "</td><td>" + x.kind + "</td><td>" + x.message + "</td></tr>").join("");
+  document.getElementById("alarmRows").innerHTML = arows;
+}
+async function runDispatch(){
+  await fetch("/api/dispatch/run", {method:"POST"});
+  await refreshAll();
+}
+refreshAll();
+</script>
+</body>
+</html>
