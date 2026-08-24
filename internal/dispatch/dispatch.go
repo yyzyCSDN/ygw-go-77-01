@@ -275,11 +275,20 @@ func (e *Executor) settle(ctx context.Context, plan Plan) error {
 	select {
 	case ok := <-ackCh:
 		if !ok {
+			// The PCS accepted the command but never confirmed it took effect,
+			// i.e. storage never actually discharged. Roll the reported mode
+			// back so /storage/state stops advertising a phantom discharge and
+			// the evening peak is no longer carried by the grid in silence.
+			e.storage.RevertUnconfirmed(ctx)
 			return e.failSettle(ErrAckTimeout)
 		}
 	case <-waitCtx.Done():
+		e.storage.RevertUnconfirmed(ctx)
 		return e.failSettle(waitCtx.Err())
 	}
+	// Ack succeeded — the device confirmed the switch actually executed, so
+	// the reported mode is now real. Clear the unconfirmed marker.
+	e.storage.Confirm()
 	e.mu.Lock()
 	e.lastSettleAt = time.Now()
 	e.mu.Unlock()
