@@ -183,8 +183,6 @@ type Executor struct {
 	lastPlan     Plan
 	cuts         []string
 	lastSettleAt time.Time
-	cachedStorageMode  storage.Mode
-	cachedStoragePower float64
 }
 
 func NewExecutor(s *storage.Controller, pv *pv.Controller, g *grid.Controller, ackTimeout time.Duration) *Executor {
@@ -227,8 +225,6 @@ func (e *Executor) applyCommand(ctx context.Context, cmd Command) error {
 		if err := e.storage.SetMode(ctx, mode); err != nil {
 			return err
 		}
-		e.cachedStorageMode = mode
-		e.cachedStoragePower = mirrorPower(mode)
 		switch mode {
 		case storage.ModeCharge:
 			return e.storage.ApplyCharge(ctx, cmd.Value)
@@ -308,19 +304,15 @@ func (e *Executor) State() string {
 	return e.state
 }
 
+// StorageStatus reports the live storage mode and power. It delegates to
+// Controller.State() rather than mirroring the mode in the Executor: the
+// operator path (Scheduler -> Controller.SetMode) bypasses the Executor, so a
+// local cache here would drift out of sync and report a stale mode that
+// disagrees with /api/storage/state. Reading the single serialized source
+// under Controller.mu keeps the two views identical and race-free.
 func (e *Executor) StorageStatus() (string, float64) {
-	return e.cachedStorageMode.String(), e.cachedStoragePower
-}
-
-func mirrorPower(m storage.Mode) float64 {
-	switch m {
-	case storage.ModeCharge:
-		return 240
-	case storage.ModeDischarge:
-		return 400
-	default:
-		return 0
-	}
+	mode, power := e.storage.State()
+	return mode.String(), power
 }
 
 func (e *Executor) LastPlan() Plan {

@@ -106,3 +106,56 @@ func TestExecutorSettleAck(t *testing.T) {
 		t.Fatalf("state = %s, want settled", executor.State())
 	}
 }
+
+// TestStorageStatusMirrorsController reproduces the field symptom: dispatch
+// drives a discharge while, concurrently, the operator path drives the storage
+// mode directly through the Scheduler/Controller (which bypasses the Executor).
+// StorageStatus() must report the live controller state, not a stale Executor
+// cache. Before the fix, the Executor cached the mode it last set; once the
+// operator flipped it to charging, StorageStatus() still reported discharging,
+// so /api/dispatch/plan and /api/storage/state disagreed and the console
+// "flapped" between charging and discharging.
+func TestStorageStatusMirrorsController(t *testing.T) {
+	alarms := alarm.NewManager(alarm.NewDeduplicator(time.Minute), nil)
+	storageCtrl := storage.NewController(&ackDevice{}, 800, alarms)
+	pvCtrl := pv.NewController(500)
+	gear := grid.NewSwitchGear([]string{"B1"})
+	sync := grid.NewPhaseSync(time.Second)
+	sync.MarkAligned()
+	gridCtrl := grid.NewController(gear, sync, alarms)
+	executor := NewExecutor(storageCtrl, pvCtrl, gridCtrl, 200*time.Millisecond)
+
+	// Dispatch settles the storage into discharging via the Executor.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := executor.Execute(ctx, Plan{
+		Commands: []Command{{Kind: "storage", Mode: "discharge"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _ := executor.StorageStatus(); mode != "discharging" {
+		t.Fatalf("after discharge plan: status = %s, want discharging", mode)
+	}
+
+	// Operator path flips storage to charging directly through the
+	// Controller (as the HTTP handler does via the Scheduler -> Drain).
+	if err := storageCtrl.SetMode(ctx, storage.ModeIdle); err != nil {
+		t.Fatal(err)
+	}
+	if err := storageCtrl.SetMode(ctx, storage.ModeCharge); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both views must now agree on charging.
+	ctrlMode, ctrlPower := storageCtrl.State()
+	execMode, execPower := executor.StorageStatus()
+	if ctrlMode.String() != execMode {
+		t.Fatalf("mode disagreement: controller=%v executor=%v", ctrlMode, execMode)
+	}
+	if ctrlPower != execPower {
+		t.Fatalf("power disagreement: controller=%v executor=%v", ctrlPower, execPower)
+	}
+	if execMode != "charging" {
+		t.Fatalf("status = %s, want charging after operator switch", execMode)
+	}
+}

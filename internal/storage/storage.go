@@ -57,7 +57,16 @@ func NewController(device Device, capacity float64, alarms *alarm.Manager) *Cont
 	}
 }
 
+// SetMode serializes the complete mode switch: transition validation,
+// device application and the in-memory state commit all run under c.mu.
+// This guarantees that concurrent callers (e.g. the dispatch loop driving a
+// discharge while an operator request drives a charge) cannot interleave
+// between the validate and commit steps. Without this, two callers both read
+// the stale "current" mode, conflicting charge<->discharge transitions bypass
+// validateTransition, and c.mode/c.power are torn by overlapping writes.
 func (c *Controller) SetMode(ctx context.Context, m Mode) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	current := c.mode
 	if err := validateTransition(current, m); err != nil {
 		return err
@@ -75,7 +84,11 @@ func (c *Controller) SetMode(ctx context.Context, m Mode) error {
 	return nil
 }
 
+// State returns the current mode and power under c.mu so that readers never
+// observe a half-applied switch.
 func (c *Controller) State() (Mode, float64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.mode, c.power
 }
 
